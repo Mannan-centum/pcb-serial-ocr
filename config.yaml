@@ -1,0 +1,44 @@
+# pcb-serial-ocr configuration
+
+camera:
+  index: 0            # run `python -m pcb_serial_ocr cameras` to find it
+  width: 3840
+  height: 2160
+  warmup_frames: 10
+  # autofocus: true
+  # focus: null       # fixed focus value if autofocus hunts at the fixed mount height
+  # exposure: null    # e.g. -6 (DirectShow log2 seconds) to tame silkscreen glare
+
+ocr:
+  device: cpu         # PaddlePaddle has no AMD-GPU build for Windows
+  det_model: PP-OCRv5_mobile_det
+  rec_model: PP-OCRv5_mobile_rec
+  enable_mkldnn: true # CPU acceleration (~10x); needs paddlepaddle 3.2.x on Windows
+  textline_orientation: true   # handles boards placed upside down
+  rec_score_thresh: 0.3
+
+pipeline:
+  crop_to_board: true       # find the board on the plain background and OCR only that
+  scan_side: 2560           # first scan: detector input size (px, longest side)
+  full_side: 4096           # second scan for tiny text, only if the first didn't confirm
+  zoom_text_px: 40          # close-up re-reads enlarge text to about this height
+  max_zoom_regions: 5       # close-ups per scan
+  min_votes: 2              # agreeing reads needed for OK; fewer -> AMBIGUOUS (operator checks)
+  rotation_fallback: true   # last resort: scan with the board turned 90 degrees
+  # roi: [x, y, w, h]       # fixed crop instead of auto-detect, full-frame pixels
+
+# Serial formats. `slots`: N=digit A=letter X=letter-or-digit "..."=literal, length or range.
+# `sigma`: SigmaEms WorkOrder.SerialNoFormat syntax, e.g. '%CEN%$YYWW$%MB%!NNNNN!'.
+formats:
+  - name: EOS silkscreen
+    # e.g. 22601276D-902, 22506973D-1871, 22601559R-2809, 22506E46S-274
+    slots: 'N5 X3 A1 "-" N3-4'
+    date_code_nearby: true   # also capture the YYWW printed beside it ("EOS 2611")
+    min_score: 0.5
+
+output:
+  dir: output
+  station: ""          # defaults to the PC name
+
+ui:
+  preview_width: 1600

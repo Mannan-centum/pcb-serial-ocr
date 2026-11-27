@@ -1,0 +1,8 @@
+# paddlepaddle 3.3.x crashes on Windows with oneDNN enabled (ConvertPirAttribute2RuntimeAttribute);
+# 3.2.2 works and oneDNN makes OCR ~10x faster on CPU.
+paddlepaddle==3.2.2
+paddleocr>=3.0
+# paddleocr pins opencv-contrib-python; do NOT also install opencv-python (both write cv2/)
+opencv-contrib-python==4.10.0.84
+numpy
+pyyaml
