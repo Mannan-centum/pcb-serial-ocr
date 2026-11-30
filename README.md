@@ -23,13 +23,21 @@ python -m venv .venv
 
 Close the Windows Camera app first; it holds the camera exclusively.
 
+### Serial box
+The GUI shows a green square ("Place serial number inside"); everything outside it is dimmed. The operator places the board so its serial number sits inside the square, and **only text centred inside the square is read**. A close-up may reach past the edge, so a serial sitting near the edge is never cut off.
+- **Set Box**: drag a square over where the serial will be. Keep it snug, about 2x the serial's length. A loose box lets in more neighbouring text, which is slower and less reliable.
+- **Reset Box**: back to a square in the middle of the view.
+- **Read only inside box**: untick to read the whole board instead. This also applies to **Open Image...**, so untick it to test photos taken elsewhere.
+- Saved per station in `placement_box.json` (not committed). Set it again if the camera is moved.
+
 ## How a read works
-1. Crop to the board on the plain background.
-2. Scan it with PaddleOCR (PP-OCRv5 mobile, CPU).
-3. Close-ups: around anything that looks like the serial (a format match, a digit-heavy partial read, or the `EOS` / date-code line printed beside it), re-read an enlarged region 3–5 ways (plain, contrast-boosted, larger, upside down).
-4. Match every read against the serial formats in `config.yaml`, correcting look-alike characters by position (O→0 in a digit slot, etc.).
-5. Vote: **OK** needs ≥2 agreeing reads and no strong rival; otherwise **CHECK** (operator confirms); nothing → **NOT FOUND**.
-6. If not confirmed: full-resolution scan, then a 90° scan.
+1. With a serial box: read only inside it. Otherwise crop to the board on the plain background.
+2. Quick scan: find all text, but read only the long, serial-shaped lines (both ways up). Dense boards have 150+ component labels, and reading them all was most of the time.
+3. If that didn't confirm the serial: a full PaddleOCR scan (PP-OCRv5 mobile, CPU).
+4. Close-ups: around anything that looks like the serial (a format match, a digit-heavy partial read, or the `EOS` / date-code line printed beside it), re-read an enlarged region 3–5 ways (plain, contrast-boosted, larger, upside down).
+5. Match every read against the serial formats in `config.yaml`, correcting look-alike characters by position (O→0 in a digit slot, etc.).
+6. Vote: **OK** needs ≥2 agreeing reads and no strong rival; otherwise **CHECK** (operator confirms); nothing → **NOT FOUND**.
+7. If not confirmed: full-resolution scan, then a 90° scan. `time_budget_s` can cut these slow fallbacks short (off by default: accuracy first).
 
 ## Serial formats (`config.yaml`)
 ```yaml
@@ -41,4 +49,12 @@ formats:
 A format can also be given in SigmaEms `WorkOrder.SerialNoFormat` syntax (`sigma: '%CEN%$YYWW$%MB%!NNNNN!'`), so phase 2 can take formats straight from Sigma.
 
 ## Results so far
-46 photos of 4 boards (`Dataset/`, photos not committed): 41 confirmed correct, 3 flagged CHECK (value correct), 0 confirmed wrong, 2 not found (serial ~8 px tall). Average 4.9 s per photo on CPU. These numbers come from the same photos the pipeline was tuned on, so expect lower on new boards until tested at the station.
+46 photos of 4 boards (`Dataset/`, photos not committed). Tuned on these same photos, so expect lower on new boards until tested at the station.
+
+| Mode | Confirmed correct | CHECK (right / wrong value) | Confirmed wrong | Not found | Avg / max time |
+|---|---|---|---|---|---|
+| Whole board | 42 | 2 / 0 | 0 | 2 (serial ~8 px tall) | 3.1 s / 6.4 s |
+| Serial box, snug (2.2x serial length)* | 42 of 44 | 0 / 2 | 0 | 0 | 1.9 s / 3.9 s |
+| Serial box, loose (3.5x)* | 39 of 44 | 3 / 2 | 0 | 0 | 2.4 s / 10.4 s |
+
+\* Simulated: a square placed off-centre over the serial in each photo where its position was known.

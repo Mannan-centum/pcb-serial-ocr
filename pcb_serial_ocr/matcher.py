@@ -243,12 +243,11 @@ def decide(cands: list[Candidate], formats: list[SerialFormat], min_votes: int =
         if c.serial in dates:  # majority date code across reads
             c.extras["date_code"] = max(dates[c.serial].items(), key=lambda kv: kv[1])[0]
     best = ranked[0]
+    # A shorter read contained in the winner is the same text cut short - not a rival.
+    # A LONGER read containing the winner is: the winner may be the truncated one
+    # (22506973D-187 vs 22506973D-1871 are both valid), so that goes to the operator.
     rivals = [c for c in ranked[1:]
-              if not _is_variant(best.serial, c.serial) and support[c.serial] >= rival_ratio * support[best.serial]]
+              if c.serial not in best.serial and support[c.serial] >= rival_ratio * support[best.serial]]
     status = "OK" if (best.votes >= min_votes and not rivals) else "AMBIGUOUS"
     return ReadResult(status, best, ranked[1:5])
 
-
-def _is_variant(a: str, b: str) -> bool:
-    """Same physical text read slightly differently (one is a substring of the other)."""
-    return a in b or b in a

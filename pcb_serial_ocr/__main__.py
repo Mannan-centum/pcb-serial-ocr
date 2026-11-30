@@ -21,7 +21,13 @@ IMG_EXT = {".jpg", ".jpeg", ".png", ".bmp", ".tif", ".tiff"}
 def load_config(path: str | None) -> dict:
     p = Path(path) if path else ROOT / "config.yaml"
     with open(p, encoding="utf-8") as f:
-        return yaml.safe_load(f)
+        cfg = yaml.safe_load(f)
+    from .station import load_box
+    pipe = cfg.setdefault("pipeline", {}) or {}
+    cfg["pipeline"] = pipe
+    if pipe.get("placement_box") is None:
+        pipe["placement_box"] = load_box()   # drawn in the GUI with "Set Box"
+    return cfg
 
 
 def build_reader(cfg: dict):

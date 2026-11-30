@@ -14,6 +14,8 @@ import cv2
 import numpy as np
 from PIL import Image, ImageTk
 
+from .station import box_to_pixels, default_box, load_state, save_state
+
 STATUS_COLORS = {"OK": "#1f8a3b", "AMBIGUOUS": "#c77700", "NOT_FOUND": "#b3261e", "": "#555555"}
 
 
@@ -27,6 +29,12 @@ class OcrTestApp:
         self.frozen = None           # annotated image being shown after a read
         self.busy = False
         self.running = True
+        # serial box: the square the operator places the serial number under (frame fractions)
+        self.box, enabled = load_state()
+        self.use_box = tk.BooleanVar(value=enabled)
+        self.setting_box = False
+        self.drag = None             # (x0, y0, x1, y1) in frame pixels while drawing
+        self._disp = None            # (scale, x offset, y offset) of the last preview
 
         root.title("PCB Serial OCR - test")
         root.geometry("1400x820")
@@ -35,9 +43,17 @@ class OcrTestApp:
         # ---- left: image -------------------------------------------------
         left = ttk.Frame(root, padding=8)
         left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
-        self.view = tk.Label(left, background="#222", foreground="#ddd", text="Starting camera...",
-                             font=("Segoe UI", 14))
+        # The preview lives in a frame that does NOT resize to its content; otherwise each new
+        # frame is sized to the label, the label grows to fit it, and the window keeps expanding.
+        self.view_box = tk.Frame(left, background="#222")
+        self.view_box.pack(fill=tk.BOTH, expand=True)
+        self.view_box.pack_propagate(False)
+        self.view = tk.Label(self.view_box, background="#222", foreground="#ddd", text="Starting camera...",
+                             font=("Segoe UI", 14), borderwidth=0, highlightthickness=0)
         self.view.pack(fill=tk.BOTH, expand=True)
+        self.view.bind("<ButtonPress-1>", self._drag_start)
+        self.view.bind("<B1-Motion>", self._drag_move)
+        self.view.bind("<ButtonRelease-1>", self._drag_end)
 
         bar = ttk.Frame(left, padding=(0, 8, 0, 0))
         bar.pack(fill=tk.X)
@@ -47,6 +63,10 @@ class OcrTestApp:
                     command=self.open_camera).pack(side=tk.LEFT, padx=(4, 12))
         self.cam_info = ttk.Label(bar, text="")
         self.cam_info.pack(side=tk.LEFT)
+        ttk.Checkbutton(bar, text="Read only inside box", variable=self.use_box,
+                        command=self._box_toggled).pack(side=tk.LEFT, padx=(16, 4))
+        ttk.Button(bar, text="Set Box", command=self.start_set_box).pack(side=tk.LEFT, padx=4)
+        ttk.Button(bar, text="Reset Box", command=self.reset_box).pack(side=tk.LEFT)
         ttk.Button(bar, text="Open Image...", command=self.open_image).pack(side=tk.RIGHT)
         self.live_btn = ttk.Button(bar, text="Back to Live", command=self.back_to_live, state=tk.DISABLED)
         self.live_btn.pack(side=tk.RIGHT, padx=6)
@@ -82,7 +102,9 @@ class OcrTestApp:
     # ---- setup -------------------------------------------------------------
     def _load_reader(self, factory):
         try:
-            self.reader = factory()
+            reader = factory()
+            reader.placement_box = self._active_box()
+            self.reader = reader
             self.root.after(0, lambda: self._set_status("", "Ready - press Take Photo (or SPACE)"))
             self.root.after(0, self._update_button)
         except Exception as e:
@@ -120,22 +142,112 @@ class OcrTestApp:
             ok, frame = self.cap.read()
             if ok:
                 self.frame = frame
+                if self.box is None:  # first run: start with a square in the middle
+                    self._apply_box(default_box(frame.shape[1], frame.shape[0]))
                 if self.frozen is None:
-                    self._show(frame)
+                    self._show(frame, overlay=True)
         self.root.after(30, self._tick)
 
-    def _show(self, bgr: np.ndarray):
-        vw, vh = max(self.view.winfo_width(), 200), max(self.view.winfo_height(), 200)
+    def _show(self, bgr: np.ndarray, overlay: bool = False):
+        vw, vh = max(self.view_box.winfo_width(), 200), max(self.view_box.winfo_height(), 200)
         h, w = bgr.shape[:2]
         s = min(vw / w, vh / h)
         small = cv2.resize(bgr, (max(1, int(w * s)), max(1, int(h * s))), interpolation=cv2.INTER_AREA)
+        # the label centres the image; remember where, to map mouse clicks to frame pixels
+        self._disp = (s, (vw - small.shape[1]) / 2, (vh - small.shape[0]) / 2)
+        if overlay:
+            self._draw_box(small, s, w, h)
         img = ImageTk.PhotoImage(Image.fromarray(cv2.cvtColor(small, cv2.COLOR_BGR2RGB)))
         self.view.config(image=img, text="")
         self.view.image = img
 
+    def _draw_box(self, small, s, w, h):
+        if self.drag is not None:
+            x0, y0, x1, y1 = self.drag
+            cv2.rectangle(small, (int(x0 * s), int(y0 * s)), (int(x1 * s), int(y1 * s)), (0, 200, 255), 2)
+        elif self.box and self.use_box.get():
+            bx, by, bw, bh = box_to_pixels(self.box, w, h)
+            p0, p1 = (int(bx * s), int(by * s)), (int((bx + bw) * s), int((by + bh) * s))
+            # dim everything outside the box: only what is inside gets read
+            inside = small[p0[1]:p1[1], p0[0]:p1[0]].copy()
+            small[:] = (small * 0.45).astype(np.uint8)
+            small[p0[1]:p1[1], p0[0]:p1[0]] = inside
+            cv2.rectangle(small, p0, p1, (0, 220, 0), 2)
+            cv2.putText(small, "Place serial number inside", (p0[0], max(18, p0[1] - 8)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2, cv2.LINE_AA)
+
+    # ---- serial box ----------------------------------------------------------
+    def _active_box(self):
+        return self.box if self.use_box.get() else None
+
+    def _box_toggled(self):
+        self._apply_box(self.box)
+        self._set_status("", "Reading only inside the box" if self.use_box.get() else "Reading the whole board")
+
+    def start_set_box(self):
+        if self.busy:
+            return
+        if self.frame is None:
+            self._set_status("NOT_FOUND", "Set Box needs the live camera")
+            return
+        self.back_to_live()
+        self.use_box.set(True)
+        self.setting_box = True
+        self._set_status("", "Drag a square over the serial - keep it snug")
+
+    def reset_box(self):
+        if self.frame is None:
+            return
+        self.setting_box, self.drag = False, None
+        self._apply_box(default_box(self.frame.shape[1], self.frame.shape[0]))
+        self._set_status("", "Box reset to the middle of the view")
+
+    def _to_frame(self, e):
+        if self._disp is None or self.frame is None:
+            return None
+        s, ox, oy = self._disp
+        h, w = self.frame.shape[:2]
+        return (float(np.clip((e.x - ox) / s, 0, w - 1)), float(np.clip((e.y - oy) / s, 0, h - 1)))
+
+    def _drag_start(self, e):
+        if self.setting_box and (p := self._to_frame(e)):
+            self.drag = (*p, *p)
+
+    def _drag_move(self, e):
+        if self.setting_box and self.drag and (p := self._to_frame(e)):
+            # keep it square: side = the larger drag distance, limited by the frame edge
+            x0, y0 = self.drag[0], self.drag[1]
+            h, w = self.frame.shape[:2]
+            dx, dy = p[0] - x0, p[1] - y0
+            sx, sy = (1 if dx >= 0 else -1), (1 if dy >= 0 else -1)
+            room_x = (w - 1 - x0) if sx > 0 else x0
+            room_y = (h - 1 - y0) if sy > 0 else y0
+            side = min(max(abs(dx), abs(dy)), room_x, room_y)
+            self.drag = (x0, y0, x0 + sx * side, y0 + sy * side)
+
+    def _drag_end(self, e):
+        if not (self.setting_box and self.drag):
+            return
+        x0, y0, x1, y1 = self.drag
+        self.setting_box, self.drag = False, None
+        h, w = self.frame.shape[:2]
+        x0, x1 = sorted((x0, x1)); y0, y1 = sorted((y0, y1))
+        if (x1 - x0) < 0.04 * h:
+            self._set_status("NOT_FOUND", "Box too small - press Set Box and drag again")
+            return
+        self._apply_box([x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h])
+        self._set_status("", "Box saved - place the serial number inside the green square")
+
+    def _apply_box(self, box):
+        self.box = box
+        save_state(box, self.use_box.get())
+        self.cfg.setdefault("pipeline", {})["placement_box"] = self._active_box()
+        if self.reader is not None:
+            self.reader.placement_box = self._active_box()
+
     # ---- actions -----------------------------------------------------------
     def take_photo(self):
-        if self.busy or self.reader is None or self.frame is None:
+        if self.busy or self.reader is None or self.frame is None or self.setting_box:
             return
         self._run(self.frame.copy())
 

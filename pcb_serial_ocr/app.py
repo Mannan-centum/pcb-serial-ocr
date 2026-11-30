@@ -10,6 +10,7 @@ import numpy as np
 from .camera import Camera
 from .pipeline import PipelineOutput, Reader
 from .recorder import COLORS, Recorder, annotate
+from .station import box_to_pixels
 
 WINDOW = "PCB Serial OCR  [SPACE] read   [Q] quit"
 
@@ -53,6 +54,11 @@ def run_live(reader: Reader, recorder: Recorder, cam_cfg: dict, preview_width: i
             scale = preview_width / view.shape[1]
             disp = cv2.resize(view, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
             if not showing_result:
+                if reader.placement_box:
+                    bx, by, bw, bh = (int(v * scale) for v in box_to_pixels(reader.placement_box, *frame.shape[1::-1]))
+                    cv2.rectangle(disp, (bx, by), (bx + bw, by + bh), (0, 220, 0), 2)
+                    cv2.putText(disp, "Place serial number inside", (bx, max(62, by - 8)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 220, 0), 2, cv2.LINE_AA)
                 color = (90, 90, 90)
                 text = "Reading..." if state["busy"] else state["msg"]
                 if state["last"] is not None and not state["busy"]:

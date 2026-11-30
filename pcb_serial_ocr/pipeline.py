@@ -1,6 +1,8 @@
 """One read = image in, decided serial out.
 
 Stages (stops as soon as the vote is OK):
+  0. quick   - find all text but read only the long, serial-shaped lines, then zoom on them.
+               Fast even on dense boards; most reads finish here.
   1. scan    - OCR the board crop at moderate resolution to find where text is.
   2. zoom    - for every spot that looks like the serial (a format match, a digit-heavy
                partial read, or the "EOS"/date-code line printed next to it) cut a region
@@ -10,6 +12,15 @@ Stages (stops as soon as the vote is OK):
                (finds very small text) and zoom on what that finds.
   4. rotate  - last resort: scan the board turned 90 degrees.
 Every read is a separate vote; see matcher.decide().
+
+Serial box: when one is set (the square the operator places the serial under), only
+the text inside it is read - the scan, every close-up and every fallback are limited to
+that square. The square holds a handful of lines, so the full scan with its orientation
+check is used instead of the quick scan, and all fallbacks can run within a few seconds.
+Without a box the whole board is read (quick scan first).
+
+`time_budget_s` (0 = off) stops the slow fallbacks after that many seconds; the read
+then returns whatever the votes say (often CHECK).
 """
 from __future__ import annotations
 
@@ -24,6 +35,7 @@ from .formats import SerialFormat
 from .matcher import Candidate, OcrLine, ReadResult, decide, find_candidates
 from .ocr import OcrEngine
 from .preprocess import find_board_roi, rotate, unrotate_points
+from .station import box_to_pixels
 
 # "EOS" vendor mark, also as it reads when the line is upside down ("SOE") and the
 # OCR's orientation check misses it
@@ -53,13 +65,25 @@ class Reader:
         self.zoom_text_px = float(cfg.get("zoom_text_px", 40))
         self.max_zoom_regions = int(cfg.get("max_zoom_regions", 5))
         self.min_votes = int(cfg.get("min_votes", 2))
+        self.quick_scan = bool(cfg.get("quick_scan", True))
+        self.placement_box = cfg.get("placement_box")   # serial box [x, y, w, h], fractions of the frame
+        self.time_budget = float(cfg.get("time_budget_s", 0) or 0)
 
     # ------------------------------------------------------------------ main
     def read(self, img: np.ndarray) -> PipelineOutput:
         t0 = time.perf_counter()
-        roi = tuple(self.fixed_roi) if self.fixed_roi else (find_board_roi(img) if self.crop_to_board else None)
-        x, y, w, h = roi if roi else (0, 0, img.shape[1], img.shape[0])
+        # the quick stage always runs to the end (it is what usually succeeds); the
+        # budget only cuts the slower stages that follow it
+        self._deadline = float("inf")
+        H, W = img.shape[:2]
+        in_box = bool(self.placement_box)
+        roi = box_to_pixels(self.placement_box, W, H) if in_box else self._find_roi(img)
+        x, y, w, h = roi if roi else (0, 0, W, H)
         crop = img[y:y + h, x:x + w]
+        self._clip = (0, 0, W, H)
+        # serial box: only text lines centred inside it count. A close-up may reach past the
+        # edge so a serial placed off-centre is not cut, but text found there is discarded.
+        self._keep = (x, y, w, h) if in_box else None
 
         self._lines: list[OcrLine] = []
         self._cands: list[Candidate] = []
@@ -71,22 +95,45 @@ class Reader:
             r = decide(self._cands, self.formats, self.min_votes)
             return r if r.status == "OK" else None
 
-        # 1 + 2: scan, then zoom on likely spots
-        stages.append("scan")
-        scan = self._scan(crop, (x, y), 0, self.scan_side, "scan")
-        stages.append("zoom")
-        self._zoom_all(img, scan)
-        res = finished()
+        res = None
+        # 0: quick scan (serial-shaped lines only) + zoom
+        if self.quick_scan:
+            stages.append("quick")
+            self._passes += 1
+            quick = self.engine.read_quick(crop, self.scan_side)
+            for ln in quick:
+                ln.box = ln.box + np.array((x, y), dtype=np.float32)
+            self._lines.extend(quick)
+            self._cands.extend(find_candidates(quick, self.formats, "quick"))
+            self._zoom_all(img, quick)
+            res = finished()
+
+        if self.time_budget > 0:
+            self._deadline = t0 + self.time_budget
+
+        # 1 + 2: full scan, then zoom on likely spots
+        if res is None:
+            stages.append("scan")
+            scan = self._scan(crop, (x, y), 0, self.scan_side, "scan")
+            self._zoom_all(img, scan)
+            res = finished()
+
+        # later stages only start if at least half the time budget is left
+        def time_for_stage() -> bool:
+            ok = time.perf_counter() < t0 + 0.5 * self.time_budget if self.time_budget > 0 else True
+            if not ok and "timeout" not in stages:
+                stages.append("timeout")
+            return ok
 
         # 3: full-resolution scan for tiny text
-        if res is None and max(crop.shape[:2]) > self.scan_side:
+        if res is None and max(crop.shape[:2]) > self.scan_side and time_for_stage():
             stages.append("fullres")
             full = self._scan(crop, (x, y), 0, self.full_side, "fullres")
             self._zoom_all(img, full)
             res = finished()
 
         # 4: rotated scan
-        if res is None and self.rotation_fallback:
+        if res is None and self.rotation_fallback and time_for_stage():
             stages.append("rotate")
             rot = self._scan(crop, (x, y), 1, self.scan_side, "rot90")
             self._zoom_all(img, rot)
@@ -107,9 +154,20 @@ class Reader:
         self._cands.extend(find_candidates(lines, self.formats, source))
         return lines
 
+    def _find_roi(self, img) -> tuple | None:
+        """Whole-board mode: crop to the board on the plain background."""
+        if self.fixed_roi:
+            return tuple(self.fixed_roi)
+        return find_board_roi(img) if self.crop_to_board else None
+
+    def _out_of_time(self) -> bool:
+        return time.perf_counter() > self._deadline
+
     def _zoom_all(self, img, lines: list[OcrLine], depth: int = 0):
         for rank, ln in self._anchors(lines)[: self.max_zoom_regions]:
-            region = self._region_for(ln, rank, img.shape)
+            if self._out_of_time():
+                return
+            region = self._region_for(ln, rank)
             if any(_overlap(region, r) > 0.6 for r in self._done_regions):
                 continue
             self._done_regions.append(region)
@@ -141,6 +199,8 @@ class Reader:
                     ("plain180", base, s, 2), ("clahe180", clahe, s, 2)]
         tag = f"zoom{len(self._done_regions)}"
         for name, src, scale, turn in variants:
+            if self._out_of_time():
+                return
             big = cv2.resize(src, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
             bh, bw = big.shape[:2]
             self._passes += 1
@@ -151,6 +211,7 @@ class Reader:
                 if vertical:
                     pts = unrotate_points(pts, 1, sub.shape[1], sub.shape[0])
                 ln.box = pts + np.array([rx, ry], dtype=np.float32)
+            lines = self._inside(lines)
             self._lines.extend(lines)
             found = find_candidates(lines, self.formats, f"{tag}:{name}")
             self._cands.extend(found)
@@ -158,6 +219,12 @@ class Reader:
                 return  # the upright reads already agree; skip the upside-down ones
 
     # ------------------------------------------------------------------ helpers
+    def _inside(self, lines: list[OcrLine]) -> list[OcrLine]:
+        if self._keep is None:
+            return lines
+        x, y, w, h = self._keep
+        return [ln for ln in lines if x <= ln.center[0] <= x + w and y <= ln.center[1] <= y + h]
+
     def _region_confirmed(self, tag: str) -> bool:
         mine = [c for c in self._cands if c.source.startswith(tag)]
         return decide(mine, self.formats, self.min_votes).status == "OK"
@@ -182,7 +249,7 @@ class Reader:
         scored.sort(key=lambda r: (r[0], r[1]), reverse=True)
         return [(rank, ln) for rank, _, ln in scored]
 
-    def _region_for(self, ln: OcrLine, rank: int, shape) -> tuple:
+    def _region_for(self, ln: OcrLine, rank: int) -> tuple:
         """Box around a text line, widened along the line (catches truncated reads) and
         across it (catches the serial when the anchor is the EOS/date line above it).
         A short EOS/date anchor gets a much wider reach: the serial is ~13 characters long."""
@@ -196,9 +263,9 @@ class Reader:
             x0, x1, y0, y1 = x0 - across, x1 + across, y0 - along, y1 + along
         else:
             x0, x1, y0, y1 = x0 - along, x1 + along, y0 - across, y1 + across
-        H, W = shape[:2]
-        x0, y0 = int(max(0, x0)), int(max(0, y0))
-        x1, y1 = int(min(W, x1)), int(min(H, y1))
+        cx, cy, cw, ch = self._clip
+        x0, y0 = int(max(cx, x0)), int(max(cy, y0))
+        x1, y1 = int(min(cx + cw, x1)), int(min(cy + ch, y1))
         return x0, y0, x1 - x0, y1 - y0
 
 

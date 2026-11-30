@@ -6,3 +6,5 @@ eval_out*/
 # sample photos stay local (~40 MB); only the labels are versioned
 Dataset/*
 !Dataset/labels.csv
+# per-station placement box drawn in the GUI
+placement_box.json
