@@ -29,7 +29,8 @@ class OcrTestApp:
         self.frozen = None           # annotated image being shown after a read
         self.busy = False
         self.running = True
-        # serial box: the square the operator places the serial number under (frame fractions)
+        # serial box: the rectangle the operator places the serial number under (frame fractions)
+        self.box_aspect = float((cfg.get("ui") or {}).get("box_aspect", 1.6))  # width / height
         self.box, enabled = load_state()
         self.use_box = tk.BooleanVar(value=enabled)
         self.setting_box = False
@@ -142,8 +143,8 @@ class OcrTestApp:
             ok, frame = self.cap.read()
             if ok:
                 self.frame = frame
-                if self.box is None:  # first run: start with a square in the middle
-                    self._apply_box(default_box(frame.shape[1], frame.shape[0]))
+                if self.box is None:  # first run: start with a box in the middle
+                    self._apply_box(default_box(frame.shape[1], frame.shape[0], self.box_aspect))
                 if self.frozen is None:
                     self._show(frame, overlay=True)
         self.root.after(30, self._tick)
@@ -193,13 +194,13 @@ class OcrTestApp:
         self.back_to_live()
         self.use_box.set(True)
         self.setting_box = True
-        self._set_status("", "Drag a square over the serial - keep it snug")
+        self._set_status("", "Drag a box over the serial - keep it snug")
 
     def reset_box(self):
         if self.frame is None:
             return
         self.setting_box, self.drag = False, None
-        self._apply_box(default_box(self.frame.shape[1], self.frame.shape[0]))
+        self._apply_box(default_box(self.frame.shape[1], self.frame.shape[0], self.box_aspect))
         self._set_status("", "Box reset to the middle of the view")
 
     def _to_frame(self, e):
@@ -215,15 +216,16 @@ class OcrTestApp:
 
     def _drag_move(self, e):
         if self.setting_box and self.drag and (p := self._to_frame(e)):
-            # keep it square: side = the larger drag distance, limited by the frame edge
+            # keep the box shape (box_aspect wide : 1 tall), limited by the frame edge
             x0, y0 = self.drag[0], self.drag[1]
             h, w = self.frame.shape[:2]
             dx, dy = p[0] - x0, p[1] - y0
             sx, sy = (1 if dx >= 0 else -1), (1 if dy >= 0 else -1)
             room_x = (w - 1 - x0) if sx > 0 else x0
             room_y = (h - 1 - y0) if sy > 0 else y0
-            side = min(max(abs(dx), abs(dy)), room_x, room_y)
-            self.drag = (x0, y0, x0 + sx * side, y0 + sy * side)
+            a = self.box_aspect
+            bh = min(max(abs(dy), abs(dx) / a), room_y, room_x / a)
+            self.drag = (x0, y0, x0 + sx * a * bh, y0 + sy * bh)
 
     def _drag_end(self, e):
         if not (self.setting_box and self.drag):
@@ -236,7 +238,7 @@ class OcrTestApp:
             self._set_status("NOT_FOUND", "Box too small - press Set Box and drag again")
             return
         self._apply_box([x0 / w, y0 / h, (x1 - x0) / w, (y1 - y0) / h])
-        self._set_status("", "Box saved - place the serial number inside the green square")
+        self._set_status("", "Box saved - place the serial number inside the green box")
 
     def _apply_box(self, box):
         self.box = box

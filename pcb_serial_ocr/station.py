@@ -1,6 +1,6 @@
 """Per-station settings saved from the GUI (not in config.yaml, so it stays untouched).
 
-placement_box.json holds the serial box: the square the operator places the board's serial
+placement_box.json holds the serial box: the rectangle the operator places the board's serial
 number under. Stored as fractions of the frame [x, y, w, h] so it still fits if the camera
 resolution changes, plus whether reading is limited to it.
 """
@@ -34,10 +34,12 @@ def save_state(box: list[float] | None, enabled: bool) -> None:
     BOX_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
-def default_box(width: int, height: int, side_frac: float = 0.3) -> list[float]:
-    """A square in the middle of the frame, side = side_frac of the frame height."""
-    side = side_frac * height
-    return [(width - side) / 2 / width, (height - side) / 2 / height, side / width, side / height]
+def default_box(width: int, height: int, aspect: float = 1.6, height_frac: float = 0.3) -> list[float]:
+    """A rectangle in the middle of the frame: height = height_frac of the frame height,
+    width = aspect x height (wider than tall: the serial is one long line)."""
+    bh = height_frac * height
+    bw = min(aspect * bh, 0.95 * width)
+    return [(width - bw) / 2 / width, (height - bh) / 2 / height, bw / width, bh / height]
 
 
 def box_to_pixels(box, width: int, height: int) -> tuple[int, int, int, int]:

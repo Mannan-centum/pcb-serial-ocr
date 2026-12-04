@@ -27,7 +27,7 @@ pipeline:
   min_votes: 2              # agreeing reads needed for OK; fewer -> AMBIGUOUS (operator checks)
   rotation_fallback: true   # last resort: scan with the board turned 90 degrees
   time_budget_s: 0          # 0 = off (accuracy first). >0: skip slow fallbacks after this many s -> CHECK
-  # Serial box: the square the operator places the serial number under. Set in the GUI
+  # Serial box: the rectangle the operator places the serial number under. Set in the GUI
   # (Set Box / Reset Box / "Read only inside box"; saved to placement_box.json). Only text
   # centred inside it is read. Keep it snug: about 2x the serial's length.
   # placement_box: [x, y, w, h]   # or fix it here, fractions of the frame
@@ -48,3 +48,4 @@ output:
 
 ui:
   preview_width: 1600
+  box_aspect: 1.6      # serial box width / height (1 = square); used by Set Box and Reset Box

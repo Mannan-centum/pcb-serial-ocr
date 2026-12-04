@@ -24,9 +24,9 @@ python -m venv .venv
 Close the Windows Camera app first; it holds the camera exclusively.
 
 ### Serial box
-The GUI shows a green square ("Place serial number inside"); everything outside it is dimmed. The operator places the board so its serial number sits inside the square, and **only text centred inside the square is read**. A close-up may reach past the edge, so a serial sitting near the edge is never cut off.
-- **Set Box**: drag a square over where the serial will be. Keep it snug, about 2x the serial's length. A loose box lets in more neighbouring text, which is slower and less reliable.
-- **Reset Box**: back to a square in the middle of the view.
+The GUI shows a green box, wider than it is tall ("Place serial number inside"); everything outside it is dimmed. The operator places the board so its serial number sits inside the box, and **only text centred inside the box is read**. A close-up may reach past the edge, so a serial sitting near the edge is never cut off.
+- **Set Box**: drag a box over where the serial will be (it keeps the `ui.box_aspect` shape, 1.6 wide : 1 tall). Keep it snug, about 2x the serial's length. A loose box lets in more neighbouring text, which is slower and less reliable.
+- **Reset Box**: back to the default box in the middle of the view.
 - **Read only inside box**: untick to read the whole board instead. This also applies to **Open Image...**, so untick it to test photos taken elsewhere.
 - Saved per station in `placement_box.json` (not committed). Set it again if the camera is moved.
 
